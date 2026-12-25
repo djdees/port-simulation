@@ -37,6 +37,7 @@ func New(store *Store, logger *slog.Logger, spiffeMiddleware func(http.Handler) 
 	api("GET /api/v1/vessels/{id}", makeVesselByIDHandler(store, logger))
 
 	// Event routes
+	api("GET /api/v1/events", makeAllEventsHandler(store, logger))
 	api("GET /api/v1/arrivals", makeArrivalsHandler(store, logger))
 	api("GET /api/v1/departures", makeDeparturesHandler(store, logger))
 

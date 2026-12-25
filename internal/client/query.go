@@ -7,14 +7,19 @@ import (
 	"io"
 )
 
-// QueryArrivals fetches arrival events and pretty-prints them.
+// QueryArrivals fetches all arrival events (following pagination) and pretty-prints them.
 func QueryArrivals(ctx context.Context, c *Client, w io.Writer) error {
 	return queryCollection(ctx, c, w, "/api/v1/arrivals")
 }
 
-// QueryDepartures fetches departure events and pretty-prints them.
+// QueryDepartures fetches all departure events (following pagination) and pretty-prints them.
 func QueryDepartures(ctx context.Context, c *Client, w io.Writer) error {
 	return queryCollection(ctx, c, w, "/api/v1/departures")
+}
+
+// QueryEvents fetches all traffic events (following pagination) and pretty-prints them.
+func QueryEvents(ctx context.Context, c *Client, w io.Writer) error {
+	return queryCollection(ctx, c, w, "/api/v1/events")
 }
 
 // GetVessel fetches a single vessel by ID and pretty-prints it.
@@ -26,7 +31,7 @@ func GetVessel(ctx context.Context, c *Client, w io.Writer, id string) error {
 	return prettyPrint(w, v)
 }
 
-// FilterCargo fetches cargo with optional query params and pretty-prints results.
+// FilterCargo fetches all matching cargo records (following pagination) and pretty-prints results.
 func FilterCargo(ctx context.Context, c *Client, w io.Writer, params string) error {
 	path := "/api/v1/cargo"
 	if params != "" {
@@ -35,17 +40,20 @@ func FilterCargo(ctx context.Context, c *Client, w io.Writer, params string) err
 	return queryCollection(ctx, c, w, path)
 }
 
-// ListVessels fetches the vessel list and pretty-prints it.
+// ListVessels fetches all vessels (following pagination) and pretty-prints them.
 func ListVessels(ctx context.Context, c *Client, w io.Writer) error {
 	return queryCollection(ctx, c, w, "/api/v1/vessels")
 }
 
 func queryCollection(ctx context.Context, c *Client, w io.Writer, path string) error {
-	var resp any
-	if err := c.Get(ctx, path, &resp); err != nil {
+	items, err := c.Query(ctx, path)
+	if err != nil {
 		return err
 	}
-	return prettyPrint(w, resp)
+	return prettyPrint(w, map[string]any{
+		"items": items,
+		"total": len(items),
+	})
 }
 
 func prettyPrint(w io.Writer, v any) error {

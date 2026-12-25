@@ -2,12 +2,17 @@
 package config
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"net"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Config holds validated server configuration.
@@ -16,6 +21,11 @@ type Config struct {
 	SPIFFEEnabled  bool
 	WorkloadSocket string // SPIFFE_ENDPOINT_SOCKET
 	AuthPolicyPath string // path to authorization-policy.json
+
+	Simulate     bool
+	SimSeed      uint64
+	SimTimeScale float64
+	SimStart     time.Time
 }
 
 // Load parses flags and environment, validates, and returns a Config.
@@ -26,6 +36,10 @@ func Load(args []string) (*Config, error) {
 	listen := fs.String("listen", "", "Listen address (overrides PORT_SERVER_LISTEN)")
 	spiffeFlag := fs.String("spiffe", "", "Enable SPIFFE/mTLS: true|false (overrides PORT_SPIFFE_ENABLED)")
 	policy := fs.String("policy", "", "Path to authorization policy JSON (overrides PORT_AUTH_POLICY)")
+	simulateFlag := fs.String("simulate", "", "Enable live traffic simulation: true|false (overrides PORT_SIM_ENABLED)")
+	seedFlag := fs.String("seed", "", "uint64 simulation PRNG seed (overrides PORT_SIM_SEED)")
+	timeScaleFlag := fs.String("time-scale", "", "Simulated seconds per real second (overrides PORT_SIM_TIME_SCALE)")
+	simStartFlag := fs.String("sim-start", "", "Simulation start time in RFC3339 UTC (overrides PORT_SIM_START)")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, fmt.Errorf("parsing flags: %w", err)
@@ -61,7 +75,72 @@ func Load(args []string) (*Config, error) {
 		cfg.AuthPolicyPath = os.Getenv("PORT_AUTH_POLICY")
 	}
 
+	// Simulation mode: default true; flag wins over env
+	cfg.Simulate = true
+	if v := os.Getenv("PORT_SIM_ENABLED"); v != "" {
+		cfg.Simulate = parseBool(v)
+	}
+	if *simulateFlag != "" {
+		cfg.Simulate = parseBool(*simulateFlag)
+	}
+
+	// Simulation seed (uint64); crypto/rand when unset
+	seedRaw := os.Getenv("PORT_SIM_SEED")
+	if *seedFlag != "" {
+		seedRaw = *seedFlag
+	}
+	if seedRaw != "" {
+		seed, err := strconv.ParseUint(seedRaw, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid simulation seed %q: %w", seedRaw, err)
+		}
+		cfg.SimSeed = seed
+	} else {
+		seed, err := randomSeed()
+		if err != nil {
+			return nil, fmt.Errorf("generating simulation seed: %w", err)
+		}
+		cfg.SimSeed = seed
+	}
+
+	// Simulation time scale (default 60)
+	cfg.SimTimeScale = 60
+	tsRaw := os.Getenv("PORT_SIM_TIME_SCALE")
+	if *timeScaleFlag != "" {
+		tsRaw = *timeScaleFlag
+	}
+	if tsRaw != "" {
+		ts, err := strconv.ParseFloat(tsRaw, 64)
+		if err != nil || math.IsNaN(ts) || math.IsInf(ts, 0) || ts <= 0 {
+			return nil, fmt.Errorf("invalid simulation time scale %q: must be a positive finite number", tsRaw)
+		}
+		cfg.SimTimeScale = ts
+	}
+
+	// Simulation start (default current minute UTC)
+	startRaw := os.Getenv("PORT_SIM_START")
+	if *simStartFlag != "" {
+		startRaw = *simStartFlag
+	}
+	if startRaw != "" {
+		t, err := time.Parse(time.RFC3339, startRaw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid simulation start time %q: must be RFC3339", startRaw)
+		}
+		cfg.SimStart = t.UTC()
+	} else {
+		cfg.SimStart = time.Now().UTC().Truncate(time.Minute)
+	}
+
 	return cfg, cfg.validate()
+}
+
+func randomSeed() (uint64, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint64(b[:]), nil
 }
 
 func (c *Config) validate() error {

@@ -183,14 +183,15 @@ type Tow struct {
 
 // Cargo represents a cargo record associated with a vessel or barge. All records are fictional.
 type Cargo struct {
-	ID          string        `json:"id"` // e.g. "CGO-001"
-	Commodity   CommodityType `json:"commodity"`
-	Origin      string        `json:"origin"` // port/city name
-	Destination string        `json:"destination"`
-	VesselID    string        `json:"vessel_id,omitempty"`
-	BargeID     string        `json:"barge_id,omitempty"`
-	WeightMT    float64       `json:"weight_mt"`
-	Notes       string        `json:"notes,omitempty"`
+	ID                   string        `json:"id"` // e.g. "CGO-001"
+	Commodity            CommodityType `json:"commodity"`
+	Origin               string        `json:"origin"` // port/city name
+	Destination          string        `json:"destination"`
+	VesselID             string        `json:"vessel_id,omitempty"`
+	BargeID              string        `json:"barge_id,omitempty"`
+	WeightMT             float64       `json:"weight_mt"`
+	HandlingRequirements []string      `json:"handling_requirements,omitempty"`
+	Notes                string        `json:"notes,omitempty"`
 }
 
 // Facility represents a port facility. All records are fictional.

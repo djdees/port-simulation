@@ -19,9 +19,12 @@ type Config struct {
 	WorkloadSocket    string
 	ServerSPIFFEID    string
 	OutputDir         string
+	OutputFormat      string // "parquet" or "csv"
+	ParquetRotate     time.Duration
 	CollectorInterval time.Duration
 	SnapshotListen    string
 	ReaderSPIFFEIDs   []string
+	Args              []string // positional arguments remaining after flag parsing
 }
 
 // Load parses flags and environment variables, validates, and returns a Config.
@@ -31,12 +34,26 @@ func Load(args []string) (*Config, error) {
 	server := fs.String("server", "", "Port server base URL (overrides PORT_SERVER_URL)")
 	spiffeFlag := fs.String("spiffe", "", "Enable SPIFFE/mTLS: true|false (overrides PORT_SPIFFE_ENABLED)")
 	serverID := fs.String("server-id", "", "Expected server SPIFFE ID (overrides PORT_SERVER_SPIFFE_ID)")
+	formatFlag := fs.String("format", "", "Collector output format: parquet|csv (overrides PORT_OUTPUT_FORMAT)")
+	outputDirFlag := fs.String("output-dir", "", "Collector output directory (overrides PORT_OUTPUT_DIR)")
+	rotateFlag := fs.String("rotate", "", "Parquet rotation interval (overrides PORT_PARQUET_ROTATE)")
 
-	if err := fs.Parse(args); err != nil {
+	// Support flags both before and after the leading subcommand:
+	//   client --format csv collect
+	//   client collect --format csv
+	var flagArgs, posArgs []string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		posArgs = append(posArgs, args[0])
+		flagArgs = args[1:]
+	} else {
+		flagArgs = args
+	}
+	if err := fs.Parse(flagArgs); err != nil {
 		return nil, fmt.Errorf("parsing flags: %w", err)
 	}
+	posArgs = append(posArgs, fs.Args()...)
 
-	cfg := &Config{}
+	cfg := &Config{Args: posArgs}
 
 	// Server URL
 	if *server != "" {
@@ -62,9 +79,41 @@ func Load(args []string) (*Config, error) {
 		cfg.ServerSPIFFEID = os.Getenv("PORT_SERVER_SPIFFE_ID")
 	}
 
-	cfg.OutputDir = os.Getenv("PORT_COLLECTOR_OUTPUT_DIR")
-	if cfg.OutputDir == "" {
+	// Output directory: flag > PORT_OUTPUT_DIR > PORT_CSV_DIR > PORT_COLLECTOR_OUTPUT_DIR > default
+	switch {
+	case *outputDirFlag != "":
+		cfg.OutputDir = *outputDirFlag
+	case os.Getenv("PORT_OUTPUT_DIR") != "":
+		cfg.OutputDir = os.Getenv("PORT_OUTPUT_DIR")
+	case os.Getenv("PORT_CSV_DIR") != "":
+		cfg.OutputDir = os.Getenv("PORT_CSV_DIR")
+	case os.Getenv("PORT_COLLECTOR_OUTPUT_DIR") != "":
+		cfg.OutputDir = os.Getenv("PORT_COLLECTOR_OUTPUT_DIR")
+	default:
 		cfg.OutputDir = "collector-output"
+	}
+
+	// Output format: default parquet
+	cfg.OutputFormat = "parquet"
+	if v := os.Getenv("PORT_OUTPUT_FORMAT"); v != "" {
+		cfg.OutputFormat = strings.ToLower(strings.TrimSpace(v))
+	}
+	if *formatFlag != "" {
+		cfg.OutputFormat = strings.ToLower(strings.TrimSpace(*formatFlag))
+	}
+
+	// Parquet rotation: default 15m
+	cfg.ParquetRotate = 15 * time.Minute
+	rotateRaw := os.Getenv("PORT_PARQUET_ROTATE")
+	if *rotateFlag != "" {
+		rotateRaw = *rotateFlag
+	}
+	if rotateRaw != "" {
+		d, err := time.ParseDuration(rotateRaw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid PORT_PARQUET_ROTATE: %w", err)
+		}
+		cfg.ParquetRotate = d
 	}
 
 	cfg.CollectorInterval = 30 * time.Second
@@ -130,9 +179,23 @@ func (c *Config) validate() error {
 		}
 	}
 
+	if c.OutputFormat != "parquet" && c.OutputFormat != "csv" {
+		errs = append(errs, fmt.Sprintf("invalid output format %q: must be parquet or csv", c.OutputFormat))
+	}
+
+	if c.ParquetRotate <= 0 {
+		errs = append(errs, "PORT_PARQUET_ROTATE (or --rotate) must be positive")
+	}
+
+	if c.CollectorInterval <= 0 {
+		errs = append(errs, "PORT_COLLECTOR_INTERVAL must be positive")
+	}
+
 	// Snapshot listener must always be loopback
-	host, _, err := net.SplitHostPort(c.SnapshotListen)
-	if err == nil {
+	host, port, err := net.SplitHostPort(c.SnapshotListen)
+	if err != nil || port == "" {
+		errs = append(errs, fmt.Sprintf("invalid PORT_SNAPSHOT_LISTEN %q", c.SnapshotListen))
+	} else {
 		ip := net.ParseIP(host)
 		if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
 			errs = append(errs, "PORT_SNAPSHOT_LISTEN must be a loopback address")

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
@@ -55,6 +57,11 @@ func New(ctx context.Context, cfg *clientconfig.Config) (*Client, error) {
 	return c, nil
 }
 
+// X509Source returns the underlying SPIFFE X.509 source, or nil in SPIFFE-off mode.
+func (c *Client) X509Source() *workloadapi.X509Source {
+	return c.xsrc
+}
+
 // Close releases SPIFFE Workload API resources.
 func (c *Client) Close() error {
 	if c.xsrc != nil {
@@ -91,6 +98,54 @@ func (c *Client) Get(ctx context.Context, path string, v any) error {
 		return fmt.Errorf("decoding response: %w", err)
 	}
 	return nil
+}
+
+const (
+	queryPageLimit = 100
+	maxQueryItems  = 100_000
+)
+
+// Query fetches all pages of a paginated collection endpoint, preserving any
+// existing query parameters on path. It requests limit=100 and loops offset
+// until offset >= total or maxQueryItems is reached.
+func (c *Client) Query(ctx context.Context, path string) ([]any, error) {
+	u, err := url.Parse(path)
+	if err != nil {
+		return nil, fmt.Errorf("parsing query path %q: %w", path, err)
+	}
+
+	var all []any
+	offset := 0
+	for {
+		q := u.Query()
+		q.Set("limit", strconv.Itoa(queryPageLimit))
+		q.Set("offset", strconv.Itoa(offset))
+		u.RawQuery = q.Encode()
+
+		var page struct {
+			Items  []any `json:"items"`
+			Total  int   `json:"total"`
+			Limit  int   `json:"limit"`
+			Offset int   `json:"offset"`
+		}
+		if err := c.Get(ctx, u.RequestURI(), &page); err != nil {
+			return nil, err
+		}
+
+		all = append(all, page.Items...)
+		if len(all) >= maxQueryItems {
+			return all[:maxQueryItems], nil
+		}
+		if len(page.Items) == 0 || offset+len(page.Items) >= page.Total {
+			break
+		}
+		offset += len(page.Items)
+	}
+
+	if all == nil {
+		all = []any{}
+	}
+	return all, nil
 }
 
 // NewInsecure creates a plain-HTTP client for unit testing only.

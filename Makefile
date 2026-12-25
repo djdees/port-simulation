@@ -25,8 +25,19 @@ IMAGE_SERVER := port-server:latest
 IMAGE_CLIENT := port-client:latest
 COMPOSE_FILE := docker/docker-compose.yml
 
-.PHONY: help fmt vet lint test test-race build build-server build-client \
-        run-server run-client openapi-check security check clean \
+# Local run defaults (empty values fall back to application defaults)
+LOCAL_SERVER_URL  ?= http://127.0.0.1:8080
+SIM_SEED          ?=
+SIM_START         ?=
+SIM_TIME_SCALE    ?=
+COLLECT_INTERVAL  ?=
+OUTPUT_DIR        ?= collector-output
+OUTPUT_FORMAT     ?=
+PARQUET_ROTATE    ?=
+
+.PHONY: help fmt fmt-check vet lint test test-race build build-server build-client \
+        run-server run-client run-local-server run-local-collector data-summary \
+        openapi-check security check clean \
         docker-build-server docker-build-client compose-up compose-client \
         install-tools
 
@@ -35,7 +46,10 @@ help:
 	@grep -E '^##' $(MAKEFILE_LIST) | sed 's/## //' | column -t -s ':'
 
 ## fmt: Check formatting (gofmt)
-fmt:
+fmt: fmt-check
+
+## fmt-check: Check formatting (gofmt)
+fmt-check:
 	@echo "==> Checking formatting..."
 	@test -z "$$(gofmt -l .)" || (echo "Files need formatting:"; gofmt -l .; exit 1)
 
@@ -84,6 +98,47 @@ run-server: build-server
 run-client: build-client
 	@echo "==> Running client (SPIFFE-off mode)"
 	PORT_SPIFFE_ENABLED=false PORT_SERVER_URL=http://127.0.0.1:8080 $(CLIENT_BIN) $(ARGS)
+
+## run-local-server: Run server locally (SPIFFE off, loopback only, simulation enabled)
+## Variables: SIM_SEED, SIM_START, SIM_TIME_SCALE (empty falls back to app defaults)
+run-local-server: build-server
+	@echo "==> Starting local server (SPIFFE-off mode, loopback only)"
+	PORT_SPIFFE_ENABLED=false \
+	PORT_SIM_SEED="$(SIM_SEED)" \
+	PORT_SIM_START="$(SIM_START)" \
+	PORT_SIM_TIME_SCALE="$(SIM_TIME_SCALE)" \
+	$(SERVER_BIN) --listen 127.0.0.1:8080
+
+## run-local-collector: Run collector locally (SPIFFE off, loopback only)
+## Variables: LOCAL_SERVER_URL, COLLECT_INTERVAL, OUTPUT_DIR, OUTPUT_FORMAT, PARQUET_ROTATE
+run-local-collector: build-client
+	@echo "==> Starting local collector (SPIFFE-off mode)"
+	PORT_SPIFFE_ENABLED=false \
+	PORT_SERVER_URL="$(LOCAL_SERVER_URL)" \
+	PORT_COLLECTOR_INTERVAL="$(COLLECT_INTERVAL)" \
+	PORT_OUTPUT_DIR="$(OUTPUT_DIR)" \
+	PORT_OUTPUT_FORMAT="$(OUTPUT_FORMAT)" \
+	PORT_PARQUET_ROTATE="$(PARQUET_ROTATE)" \
+	$(CLIENT_BIN) collect
+
+## data-summary: Summarize collected Parquet data with DuckDB CLI
+data-summary:
+	@if ! command -v duckdb >/dev/null 2>&1; then \
+		echo "duckdb CLI not found in PATH. Install DuckDB CLI to run data-summary."; \
+		exit 1; \
+	fi
+	@if [ -z "$$(find "$(OUTPUT_DIR)" -name '*.parquet' -print -quit 2>/dev/null)" ]; then \
+		echo "No Parquet files found under '$(OUTPUT_DIR)'. Run the collector and let a window rotate or stop it gracefully (SIGINT/SIGTERM)."; \
+		exit 0; \
+	fi
+	@echo "==> Per-query poll summary:"
+	@duckdb -c "SELECT query_id, COUNT(*) AS polls, SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errors, SUM(items) AS total_items, SUM(new_items) AS total_new_items FROM read_parquet('$(OUTPUT_DIR)/polls/*.parquet') GROUP BY query_id ORDER BY query_id;"
+	@if [ -n "$$(find "$(OUTPUT_DIR)/events" -name '*.parquet' -print -quit 2>/dev/null)" ]; then \
+		echo "==> Event counts by kind:"; \
+		duckdb -c "SELECT event_type, COUNT(*) AS count FROM read_parquet('$(OUTPUT_DIR)/events/*.parquet') GROUP BY event_type ORDER BY event_type;"; \
+	else \
+		echo "==> No event Parquet files found yet under '$(OUTPUT_DIR)/events'."; \
+	fi
 
 ## openapi-check: Validate the OpenAPI specification with Vacuum
 openapi-check: $(VACUUM)

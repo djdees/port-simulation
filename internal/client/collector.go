@@ -1,58 +1,137 @@
-// Package client - periodic collector writing API snapshots to CSV files.
+// Package client - periodic collector writing API snapshots through a Sink.
 package client
 
 import (
 	"context"
-	"encoding/csv"
-	"encoding/json"
-	"fmt"
 	"log/slog"
-	"os"
+	"net/url"
 	"sync"
 	"time"
 )
 
 // preset describes one collection query.
 type preset struct {
-	id   string
-	path string
+	id          string
+	path        string
+	incremental bool
 }
 
-// All five presets in collection order.
+// All six presets in collection order.
 var presets = []preset{
-	{id: "arrivals", path: "/api/v1/arrivals"},
-	{id: "departures", path: "/api/v1/departures"},
-	{id: "vessels", path: "/api/v1/vessels"},
-	{id: "cargo", path: "/api/v1/cargo"},
-	{id: "berths", path: "/api/v1/berths"},
+	{id: "arrivals", path: "/api/v1/arrivals", incremental: true},
+	{id: "departures", path: "/api/v1/departures", incremental: true},
+	{id: "events", path: "/api/v1/events", incremental: true},
+	{id: "vessels", path: "/api/v1/vessels", incremental: false},
+	{id: "cargo", path: "/api/v1/cargo", incremental: false},
+	{id: "berths", path: "/api/v1/berths", incremental: false},
 }
 
-// Snapshot is the latest successful collection for a preset.
+// Snapshot is the latest successful poll result for a preset.
+// For incremental presets (arrivals, departures, events), Items contains only
+// the newly stored events from the latest poll.
 type Snapshot struct {
 	QueryID     string    `json:"query_id"`
 	CollectedAt time.Time `json:"collected_at"`
 	Items       []any     `json:"items"`
 }
 
-// Collector runs the periodic preset collection loop and maintains snapshots.
+// eventCursor tracks the inclusive high-water mark for incremental event presets.
+type eventCursor struct {
+	set    bool
+	newest time.Time
+	seen   map[string]struct{} // IDs already stored at exact newest timestamp
+}
+
+func (cur *eventCursor) filterAndAdvance(items []any) ([]any, eventCursor) {
+	next := eventCursor{
+		set:    cur.set,
+		newest: cur.newest,
+		seen:   make(map[string]struct{}, len(cur.seen)),
+	}
+	for id := range cur.seen {
+		next.seen[id] = struct{}{}
+	}
+
+	accepted := make([]any, 0, len(items))
+	for _, raw := range items {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			accepted = append(accepted, raw)
+			continue
+		}
+		id, _ := m["id"].(string)
+		tsStr, _ := m["occurred_at"].(string)
+		ts, err := time.Parse(time.RFC3339, tsStr)
+		if err != nil {
+			// Cannot compare timestamp; accept unless already seen at current boundary.
+			if id != "" && cur.set {
+				if _, dup := cur.seen[id]; dup {
+					continue
+				}
+			}
+			accepted = append(accepted, raw)
+			continue
+		}
+		ts = ts.UTC()
+
+		if cur.set {
+			if ts.Before(cur.newest) {
+				continue
+			}
+			if ts.Equal(cur.newest) && id != "" {
+				if _, dup := cur.seen[id]; dup {
+					continue
+				}
+			}
+		}
+
+		accepted = append(accepted, raw)
+
+		if !next.set || ts.After(next.newest) {
+			next.set = true
+			next.newest = ts
+			next.seen = make(map[string]struct{})
+			if id != "" {
+				next.seen[id] = struct{}{}
+			}
+		} else if ts.Equal(next.newest) && id != "" {
+			next.seen[id] = struct{}{}
+		}
+	}
+
+	return accepted, next
+}
+
+// Collector runs the periodic preset collection loop and maintains snapshots
+// and incremental cursors.
 type Collector struct {
-	client    *Client
-	outputDir string
-	interval  time.Duration
-	logger    *slog.Logger
+	client   *Client
+	sink     Sink
+	interval time.Duration
+	logger   *slog.Logger
 
 	mu        sync.RWMutex
 	snapshots map[string]*Snapshot
+	cursors   map[string]eventCursor
 }
 
-// NewCollector creates a Collector. Call Run to start collecting.
+// NewCollector creates a Collector backed by a CSVSink under outputDir.
 func NewCollector(c *Client, outputDir string, interval time.Duration, logger *slog.Logger) *Collector {
+	return NewCollectorWithSink(c, NewCSVSink(outputDir), interval, logger)
+}
+
+// NewCollectorWithSink creates a Collector writing through sink.
+func NewCollectorWithSink(c *Client, sink Sink, interval time.Duration, logger *slog.Logger) *Collector {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Collector{
 		client:    c,
-		outputDir: outputDir,
+		sink:      sink,
 		interval:  interval,
 		logger:    logger,
 		snapshots: make(map[string]*Snapshot),
+		cursors:   make(map[string]eventCursor),
 	}
 }
 
@@ -64,15 +143,10 @@ func (col *Collector) GetSnapshot(query string) *Snapshot {
 }
 
 // Run starts the collection loop. It blocks until ctx is cancelled.
-// It collects one preset per tick (interval), cycling through all five.
-// Each preset repeats every interval*5 seconds.
+// It collects one preset per tick (interval), cycling through all six presets.
+// Each preset repeats every interval*6 seconds.
 func (col *Collector) Run(ctx context.Context) {
-	if err := os.MkdirAll(col.outputDir, 0o750); err != nil {
-		col.logger.Error("cannot create output directory", "dir", col.outputDir, "err", err)
-		return
-	}
-
-	col.logger.Info("collector starting", "interval", col.interval, "output_dir", col.outputDir)
+	col.logger.Info("collector starting", "interval", col.interval, "presets", len(presets))
 
 	// Collect the first preset immediately.
 	idx := 0
@@ -95,67 +169,86 @@ func (col *Collector) Run(ctx context.Context) {
 }
 
 func (col *Collector) collect(ctx context.Context, p preset) {
-	now := time.Now().UTC()
+	start := time.Now().UTC()
 	col.logger.Info("collecting preset", "preset", p.id)
 
-	var resp struct {
-		Items []any `json:"items"`
+	reqPath := p.path
+	var cur eventCursor
+	if p.incremental {
+		cur = col.cursors[p.id]
+		if cur.set {
+			q := url.Values{}
+			q.Set("from", cur.newest.UTC().Format(time.RFC3339Nano))
+			reqPath += "?" + q.Encode()
+		}
 	}
-	if err := col.client.Get(ctx, p.path, &resp); err != nil {
+
+	items, err := col.client.Query(ctx, reqPath)
+	durMS := time.Since(start).Milliseconds()
+	if err != nil {
 		col.logger.Error("collection failed", "preset", p.id, "err", err)
+		col.recordPoll(Poll{
+			CollectedAt: start,
+			QueryID:     p.id,
+			Status:      "error",
+			DurationMS:  durMS,
+			Error:       err.Error(),
+		})
 		return
 	}
 
-	// Update in-memory snapshot.
+	newItems := items
+	nextCur := cur
+	if p.incremental {
+		newItems, nextCur = cur.filterAndAdvance(items)
+	}
+
 	snap := &Snapshot{
 		QueryID:     p.id,
-		CollectedAt: now,
-		Items:       resp.Items,
+		CollectedAt: start,
+		Items:       newItems,
 	}
+
+	if len(newItems) > 0 && col.sink != nil {
+		if err := col.sink.Write(*snap); err != nil {
+			col.logger.Error("sink write failed", "preset", p.id, "err", err)
+			col.recordPoll(Poll{
+				CollectedAt: start,
+				QueryID:     p.id,
+				Status:      "error",
+				Items:       len(items),
+				NewItems:    0,
+				DurationMS:  durMS,
+				Error:       err.Error(),
+			})
+			return
+		}
+	}
+
+	// Advance cursor only after a successful write.
+	if p.incremental {
+		col.cursors[p.id] = nextCur
+	}
+
 	col.mu.Lock()
 	col.snapshots[p.id] = snap
 	col.mu.Unlock()
 
-	// Append to CSV.
-	if err := col.appendCSV(p.id, now, resp.Items); err != nil {
-		col.logger.Error("CSV write failed", "preset", p.id, "err", err)
-	}
+	col.recordPoll(Poll{
+		CollectedAt: start,
+		QueryID:     p.id,
+		Status:      "ok",
+		Items:       len(items),
+		NewItems:    len(newItems),
+		DurationMS:  durMS,
+	})
 }
 
-func (col *Collector) appendCSV(presetID string, collectedAt time.Time, items []any) (retErr error) {
-	root, err := os.OpenRoot(col.outputDir)
-	if err != nil {
-		return fmt.Errorf("opening output directory: %w", err)
+func (col *Collector) recordPoll(poll Poll) {
+	if col.sink == nil {
+		return
 	}
-	defer func() {
-		if err := root.Close(); err != nil && retErr == nil {
-			retErr = fmt.Errorf("closing output directory: %w", err)
-		}
-	}()
-
-	f, err := root.OpenFile(presetID+".csv", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("opening CSV file: %w", err)
+	if err := col.sink.WritePoll(poll); err != nil {
+		col.logger.Error("poll write failed", "preset", poll.QueryID, "err", err)
 	}
-	defer func() {
-		if err := f.Close(); err != nil && retErr == nil {
-			retErr = fmt.Errorf("closing CSV file: %w", err)
-		}
-	}()
-
-	w := csv.NewWriter(f)
-	for _, item := range items {
-		raw, err := json.Marshal(item)
-		if err != nil {
-			return fmt.Errorf("marshalling item: %w", err)
-		}
-		if err := w.Write([]string{collectedAt.Format(time.RFC3339), string(raw)}); err != nil {
-			return fmt.Errorf("writing CSV row: %w", err)
-		}
-	}
-	w.Flush()
-	if err := w.Error(); err != nil {
-		return fmt.Errorf("flushing CSV file: %w", err)
-	}
-	return nil
 }

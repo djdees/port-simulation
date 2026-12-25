@@ -9,10 +9,21 @@ info:
     This service has no affiliation with or endorsement by the Port of New Orleans
     or any actual port operator.
 
+    Reference data (vessels, barges, tows, cargo, facilities, terminals, and berths)
+    is embedded and validated at startup. By default, traffic events are produced by
+    a deterministic, seeded discrete-event simulator (`--simulate=false` serves the
+    static embedded events instead).
+
     **Security:** Protected endpoints require mutual TLS authenticated with SPIFFE
     X.509-SVIDs issued by an operational SPIRE deployment. The `mutualTLS` security
     scheme below documents the contract — TLS validation and SPIFFE identity
     authorization are enforced by the server runtime, not by this OpenAPI document.
+
+    **Client snapshot endpoint (separate process):** The CLI collector serves
+    `GET /api/v1/latest/{query}` on loopback only (not on this port server), where
+    `query` is one of `arrivals`, `departures`, `events`, `vessels`, `cargo`, or
+    `berths`. For incremental presets (`arrivals`, `departures`, `events`), it
+    returns only the newly stored events from the latest poll.
 
 servers:
   - url: https://localhost:8443
@@ -84,6 +95,10 @@ components:
         vessel_id:   { type: string, example: "VSL-001" }
         barge_id:    { type: string, example: "BGE-001" }
         weight_mt:   { type: number, format: double, example: 12500.0 }
+        handling_requirements:
+          type: array
+          items: { type: string }
+          description: Optional special handling tags (e.g. cryogenic)
         notes:       { type: string }
 
     Facility:
@@ -133,6 +148,17 @@ components:
           items: { type: string }
         occurred_at: { type: string, format: date-time, example: "2026-10-20T06:15:00Z" }
         notes:       { type: string }
+
+    CollectorSnapshot:
+      type: object
+      description: Response shape of the collector process's loopback GET /api/v1/latest/{query} endpoint (not served by the port API server). For incremental presets (arrivals, departures, events), items holds only the newly stored events from the latest poll.
+      required: [query_id, collected_at, items]
+      properties:
+        query_id:
+          type: string
+          enum: [arrivals, departures, events, vessels, cargo, berths]
+        collected_at: { type: string, format: date-time }
+        items: { type: array, items: { type: object } }
 
     ProblemDetail:
       type: object
@@ -334,6 +360,48 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /api/v1/events:
+    get:
+      summary: List all traffic events
+      description: Returns events of all kinds ordered by ascending occurred_at, then id.
+      operationId: listEvents
+      tags: [Events]
+      parameters:
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/offset'
+        - name: kind
+          in: query
+          description: Filter by event type
+          schema:
+            type: string
+            enum: [arrival, departure, berth_assignment, load_start, load_complete,
+                   unload_start, unload_complete, service, delay, anchor]
+        - name: facility_id
+          in: query
+          description: Filter by facility ID
+          schema: { type: string, example: "FAC-001" }
+        - name: subject_id
+          in: query
+          description: Filter by vessel, barge, or tow ID
+          schema: { type: string, example: "VSL-001" }
+        - name: from
+          in: query
+          description: Filter events at or after this time (inclusive RFC3339)
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: Filter events at or before this time (inclusive RFC3339)
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: List of traffic events
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EventCollection' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /api/v1/arrivals:
     get:
       summary: List arrival events
@@ -345,13 +413,25 @@ paths:
         - name: facility_id
           in: query
           schema: { type: string, example: "FAC-001" }
+        - name: subject_id
+          in: query
+          description: Filter by vessel, barge, or tow ID
+          schema: { type: string, example: "VSL-001" }
+        - name: from
+          in: query
+          description: Filter events at or after this time (inclusive RFC3339)
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: Filter events at or before this time (inclusive RFC3339)
+          schema: { type: string, format: date-time }
         - name: since
           in: query
-          description: Filter events at or after this time (RFC3339)
+          description: Legacy alias for `from` (RFC3339)
           schema: { type: string, format: date-time }
         - name: until
           in: query
-          description: Filter events at or before this time (RFC3339)
+          description: Legacy alias for `to` (RFC3339)
           schema: { type: string, format: date-time }
       responses:
         '200':
@@ -374,11 +454,25 @@ paths:
         - name: facility_id
           in: query
           schema: { type: string, example: "FAC-001" }
+        - name: subject_id
+          in: query
+          description: Filter by vessel, barge, or tow ID
+          schema: { type: string, example: "VSL-001" }
+        - name: from
+          in: query
+          description: Filter events at or after this time (inclusive RFC3339)
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: Filter events at or before this time (inclusive RFC3339)
+          schema: { type: string, format: date-time }
         - name: since
           in: query
+          description: Legacy alias for `from` (RFC3339)
           schema: { type: string, format: date-time }
         - name: until
           in: query
+          description: Legacy alias for `to` (RFC3339)
           schema: { type: string, format: date-time }
       responses:
         '200':

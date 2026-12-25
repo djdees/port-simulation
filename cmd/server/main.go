@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/djdees/port-simulation/internal/server/config"
 	"github.com/djdees/port-simulation/internal/server/data"
 	"github.com/djdees/port-simulation/internal/server/handler"
+	"github.com/djdees/port-simulation/internal/server/sim"
 )
 
 func main() {
@@ -55,7 +57,26 @@ func run(args []string, logger *slog.Logger) error {
 		"events", len(portData.Events),
 	)
 
-	store := handler.NewStore(portData)
+	var eventSource handler.EventSource
+	if cfg.Simulate {
+		simulator := sim.New(portData, sim.Config{
+			Seed:      cfg.SimSeed,
+			SimStart:  cfg.SimStart,
+			TimeScale: cfg.SimTimeScale,
+		})
+		eventSource = simulator.Events
+		logger.Info("traffic simulation enabled",
+			"seed", strconv.FormatUint(cfg.SimSeed, 10),
+			"sim_start", cfg.SimStart.UTC().Format(time.RFC3339),
+			"time_scale", cfg.SimTimeScale,
+		)
+	} else {
+		logger.Info("traffic simulation disabled; serving static embedded events",
+			"events", len(portData.Events),
+		)
+	}
+
+	store := handler.NewStoreWithEvents(portData, eventSource)
 
 	// --- SPIFFE / TLS ---
 	var spiffeMiddlewareFn func(http.Handler) http.Handler
