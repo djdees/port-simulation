@@ -68,7 +68,7 @@ port-simulation/
 
 ## Prerequisites
 
-- **Go 1.24+** (go-spiffe v2.9.0 requires Go 1.24; install from https://go.dev/dl/)
+- **Go 1.27.5+** (install from https://go.dev/dl/)
 - **Docker** (for image builds and Compose)
 - **make**
 
@@ -240,13 +240,16 @@ All IDs use stable prefixes: `VSL-`, `BGE-`, `TOW-`, `CGO-`, `FAC-`, `TRM-`, `BT
 | `server returned 400` | Invalid query parameter (check enum values) |
 | Docker build `403 Forbidden` | Chainguard registry auth issue; check registry credentials |
 
-## Verification State (as of 2026-11-12)
+## Verification State (as of 2026-12-25, Go 1.27.5)
 
 - `go build ./...` — ✅ passes
-- `go test ./...` — ✅ 19 tests pass
+- `go test ./...` — ✅ passes
 - `go test -race ./...` — ✅ passes
 - `go vet ./...` — ✅ passes
-- OpenAPI validation — requires `make install-tools` then `make openapi-check`
-- govulncheck / gosec — requires `make install-tools` then `make security`
+- `go fix -diff ./...` — ✅ clean
+- `gosec -quiet ./...` — ✅ passes (0 issues)
+- `golangci-lint` (v2.15.0) — ⚠️ pre-built with Go 1.26.11; fails to type-check Go 1.27.5 stdlib (`math/rand/v2`) until rebuilt/upgraded with Go 1.27.5
+- `govulncheck` (v1.1.4) — ⚠️ pre-built with Go 1.22; fails to load Go 1.27.5 packages until rebuilt/upgraded with Go 1.27.5
+- OpenAPI validation — run `make openapi-check`
 - Docker image builds — not verified (pending Chainguard registry access)
 - SPIRE integration — not verified (requires live SPIRE environment)

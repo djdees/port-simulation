@@ -73,7 +73,7 @@ func run(args []string, logger *slog.Logger) error {
 		if err != nil {
 			return fmt.Errorf("SPIFFE source: %w", err)
 		}
-		defer xsrc.Close()
+		defer func() { _ = xsrc.Close() }()
 		spiffeMiddlewareFn = func(next http.Handler) http.Handler {
 			return xsrc.Middleware(next, auth.PermPortRead)
 		}

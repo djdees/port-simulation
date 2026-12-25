@@ -100,10 +100,7 @@ func paginate[T any](items []T, p pagination) []T {
 	if p.offset >= len(items) {
 		return []T{}
 	}
-	end := p.offset + p.limit
-	if end > len(items) {
-		end = len(items)
-	}
+	end := min(p.offset+p.limit, len(items))
 	return items[p.offset:end]
 }
 
@@ -124,12 +121,22 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = enc.Encode(v)
 }
 
+type problemDetail struct {
+	Type   string `json:"type"`
+	Title  string `json:"title"`
+	Status int    `json:"status"`
+	Detail string `json:"detail"`
+}
+
 func writeProblem(w http.ResponseWriter, status int, detail string) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
-	body := fmt.Sprintf(`{"type":"about:blank","title":%q,"status":%d,"detail":%q}`,
-		http.StatusText(status), status, detail)
-	_, _ = w.Write([]byte(body))
+	_ = json.NewEncoder(w).Encode(problemDetail{
+		Type:   "about:blank",
+		Title:  http.StatusText(status),
+		Status: status,
+		Detail: detail,
+	})
 }
 
 // --- Logging middleware ---

@@ -1,6 +1,6 @@
 module github.com/djdees/port-simulation
 
-go 1.24.0
+go 1.27.5
 
 require github.com/spiffe/go-spiffe/v2 v2.9.0
 

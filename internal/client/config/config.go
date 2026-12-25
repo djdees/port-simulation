@@ -82,7 +82,7 @@ func Load(args []string) (*Config, error) {
 	}
 
 	if v := os.Getenv("PORT_LOCAL_READER_SPIFFE_IDS"); v != "" {
-		for _, id := range strings.Split(v, ",") {
+		for id := range strings.SplitSeq(v, ",") {
 			if id = strings.TrimSpace(id); id != "" {
 				cfg.ReaderSPIFFEIDs = append(cfg.ReaderSPIFFEIDs, id)
 			}

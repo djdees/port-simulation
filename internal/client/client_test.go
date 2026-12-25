@@ -35,7 +35,7 @@ func TestGetDecodeSuccess(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestClient(t, srv.URL)
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 
 	var resp map[string]any
 	if err := c.Get(context.Background(), "/api/v1/vessels", &resp); err != nil {
@@ -55,7 +55,7 @@ func TestGetHandlesServerError(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestClient(t, srv.URL)
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 
 	var resp any
 	err := c.Get(context.Background(), "/api/v1/vessels/VSL-999", &resp)
@@ -75,7 +75,7 @@ func TestGetHandlesMalformedJSON(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestClient(t, srv.URL)
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 
 	var resp map[string]any
 	err := c.Get(context.Background(), "/api/v1/vessels", &resp)
@@ -102,7 +102,7 @@ func TestQueryArrivals(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestClient(t, srv.URL)
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 
 	var sb strings.Builder
 	if err := client.QueryArrivals(context.Background(), c, &sb); err != nil {
@@ -123,7 +123,7 @@ func TestCollectorSnapshotNilBeforeCollection(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestClient(t, srv.URL)
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 
 	col := client.NewCollector(c, t.TempDir(), 0, nil)
 	if col.GetSnapshot("arrivals") != nil {

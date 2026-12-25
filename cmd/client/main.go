@@ -53,7 +53,7 @@ func run(args []string, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("creating client: %w", err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 
 	cmd := args[0]
 	cmdArgs := args[1:]

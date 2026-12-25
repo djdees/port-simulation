@@ -7,9 +7,9 @@ package client
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -112,13 +112,7 @@ func (s *SnapshotServer) handleLatest(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		allowed := false
-		for _, id := range s.readerIDs {
-			if id == peerID {
-				allowed = true
-				break
-			}
-		}
+		allowed := slices.Contains(s.readerIDs, peerID)
 		if !allowed {
 			s.logger.Warn("snapshot access denied", "peer_id", peerID)
 			writeSnapshotProblem(w, http.StatusForbidden, "not in reader allowlist")
@@ -138,10 +132,20 @@ func (s *SnapshotServer) handleLatest(w http.ResponseWriter, r *http.Request) {
 	_ = enc.Encode(snap)
 }
 
+type snapshotProblem struct {
+	Type   string `json:"type"`
+	Title  string `json:"title"`
+	Status int    `json:"status"`
+	Detail string `json:"detail"`
+}
+
 func writeSnapshotProblem(w http.ResponseWriter, status int, detail string) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
-	body := fmt.Sprintf(`{"type":"about:blank","title":%q,"status":%d,"detail":%q}`,
-		http.StatusText(status), status, detail)
-	_, _ = w.Write([]byte(body))
+	_ = json.NewEncoder(w).Encode(snapshotProblem{
+		Type:   "about:blank",
+		Title:  http.StatusText(status),
+		Status: status,
+		Detail: detail,
+	})
 }

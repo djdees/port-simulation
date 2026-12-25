@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -123,17 +122,28 @@ func (col *Collector) collect(ctx context.Context, p preset) {
 	}
 }
 
-func (col *Collector) appendCSV(presetID string, collectedAt time.Time, items []any) error {
-	filename := filepath.Join(col.outputDir, presetID+".csv")
-	f, err := os.OpenFile(filename, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
+func (col *Collector) appendCSV(presetID string, collectedAt time.Time, items []any) (retErr error) {
+	root, err := os.OpenRoot(col.outputDir)
+	if err != nil {
+		return fmt.Errorf("opening output directory: %w", err)
+	}
+	defer func() {
+		if err := root.Close(); err != nil && retErr == nil {
+			retErr = fmt.Errorf("closing output directory: %w", err)
+		}
+	}()
+
+	f, err := root.OpenFile(presetID+".csv", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("opening CSV file: %w", err)
 	}
-	defer f.Close()
+	defer func() {
+		if err := f.Close(); err != nil && retErr == nil {
+			retErr = fmt.Errorf("closing CSV file: %w", err)
+		}
+	}()
 
 	w := csv.NewWriter(f)
-	defer w.Flush()
-
 	for _, item := range items {
 		raw, err := json.Marshal(item)
 		if err != nil {
@@ -142,6 +152,10 @@ func (col *Collector) appendCSV(presetID string, collectedAt time.Time, items []
 		if err := w.Write([]string{collectedAt.Format(time.RFC3339), string(raw)}); err != nil {
 			return fmt.Errorf("writing CSV row: %w", err)
 		}
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return fmt.Errorf("flushing CSV file: %w", err)
 	}
 	return nil
 }

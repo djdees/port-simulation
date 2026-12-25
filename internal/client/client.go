@@ -39,6 +39,7 @@ func New(ctx context.Context, cfg *clientconfig.Config) (*Client, error) {
 
 		serverID, err := spiffeid.FromString(cfg.ServerSPIFFEID)
 		if err != nil {
+			_ = src.Close()
 			return nil, fmt.Errorf("invalid server SPIFFE ID %q: %w", cfg.ServerSPIFFEID, err)
 		}
 
@@ -74,7 +75,7 @@ func (c *Client) Get(ctx context.Context, path string, v any) error {
 	if err != nil {
 		return fmt.Errorf("executing request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		var prob map[string]any

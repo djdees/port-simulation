@@ -3,6 +3,7 @@ package handler
 import (
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 
 	"github.com/djdees/port-simulation/internal/domain"
@@ -25,14 +26,7 @@ func makeTowsHandler(store *Store, _ *slog.Logger) http.HandlerFunc {
 				continue
 			}
 			if bargeID != "" {
-				found := false
-				for _, bid := range t.BargeIDs {
-					if bid == bargeID {
-						found = true
-						break
-					}
-				}
-				if !found {
+				if !slices.Contains(t.BargeIDs, bargeID) {
 					continue
 				}
 			}
